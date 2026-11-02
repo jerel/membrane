@@ -156,3 +156,18 @@ void main(List<String> arguments) async {
 ```
 
 If you get an error on Linux about not being able to load `libexample.so` then add the pub package's path to `LD_LIBRARY_PATH`.
+
+### Native assets (`@Native`)
+
+By default the generated Dart code opens the Rust library by name with `DynamicLibrary.open`. You can instead generate `@Native` bindings that Dart resolves through the native assets system. Set an asset id in the `DartConfig`:
+
+``` rust
+let mut dart_config = membrane::DartConfig::default();
+dart_config.native_assets("package:my_pkg/src/ffi_bindings.dart");
+
+project.dart_config(dart_config);
+```
+
+The generated package then depends on `hooks` and `code_assets`. You must add a `hook/build.dart` to the generated package (the `hook` directory is not deleted when the package is regenerated) that registers your Rust library as a `CodeAsset` with a matching `package` and `name`. Membrane does not generate the hook because how the library is built is up to your project. The example generator writes one: run `MEMBRANE_NATIVE_ASSETS=1 cargo run` in `example/` and see `dart_example/hook/build.dart`.
+
+Native mode needs a Dart SDK that supports build hooks (3.10 or later). The generated bindings use ffigen 20.

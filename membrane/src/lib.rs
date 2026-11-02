@@ -110,19 +110,23 @@ pub struct DartConfig {
   versions: HashMap<&'static str, &'static str>,
   logger: DartLoggerConfig,
   v1_import_style: Vec<&'static str>,
+  native_asset_id: Option<&'static str>,
 }
 
 impl Default for DartConfig {
   fn default() -> Self {
     Self {
       versions: HashMap::from([
-        ("sdk", ">=3.0.0 <4.0.0"),
+        ("sdk", ">=3.8.0 <4.0.0"),
         ("ffi", "^2.1.0"),
-        ("ffigen", "^9.0.0"),
+        ("ffigen", "^20.1.1"),
         ("logger", "^1.1.0"),
+        ("hooks", "^2.2.0"),
+        ("code_assets", "^2.1.0"),
       ]),
       logger: DartLoggerConfig::default(),
       v1_import_style: vec![],
+      native_asset_id: None,
     }
   }
 }
@@ -130,12 +134,12 @@ impl Default for DartConfig {
 impl DartConfig {
   /// Override the default version strings that are set in the generated pub package.
   ///
-  /// Valid options: sdk, ffi, ffigen, logger.
+  /// Valid options: sdk, ffi, ffigen, logger, hooks, code_assets.
   pub fn set_version(&mut self, name: &'static str, version: &'static str) {
     self
       .versions
       .insert(name, version)
-      .expect("An unknown version cannot be set. Valid options: sdk, ffi, ffigen, logger.");
+      .expect("An unknown version cannot be set. Valid options: sdk, ffi, ffigen, logger, hooks, code_assets.");
   }
 
   /// This config allows the logger code that is injected into generated code to be customized. Using this
@@ -157,6 +161,14 @@ impl DartConfig {
   /// scope won't be polluted with needlessly exported type names.
   pub fn v1_import_style(&mut self, namespaces: Vec<&'static str>) {
     self.v1_import_style = namespaces;
+  }
+
+  /// Generate bindings that use Dart's `@Native` annotation (native assets) instead of opening the
+  /// library with `DynamicLibrary.open`. The `asset_id` has the form `package:<pkg>/<name>` and must match the
+  /// id of the code asset that a build hook (`hook/build.dart`) in the generated package registers for the
+  /// Rust cdylib. When this is not set the generated code opens the library by name as before.
+  pub fn native_assets(&mut self, asset_id: &'static str) {
+    self.native_asset_id = Some(asset_id);
   }
 }
 
@@ -834,6 +846,15 @@ uint8_t membrane_free_membrane_string(char *ptr);
             ln.to_owned()
           }
         })
+        .chain(if self.dart_config.native_asset_id.is_some() {
+          // the build hook that registers the native asset imports these
+          vec![
+            format!("  hooks: {}", self.dart_config.versions["hooks"]),
+            format!("  code_assets: {}", self.dart_config.versions["code_assets"]),
+          ]
+        } else {
+          vec![]
+        })
         .chain(vec![
           format!("  ffi: {}", self.dart_config.versions["ffi"]),
           format!(
@@ -863,6 +884,10 @@ enums:
   include:
     - MembraneMsgKind
     - MembraneResponseKind
+  as-int:
+    include:
+      - MembraneMsgKind
+      - MembraneResponseKind
   member-rename:
     'Membrane(.*)':
       'Data': 'data'
@@ -881,12 +906,20 @@ unions:
 unnamed-enums:
   include:
     - __none__
+typedefs:
+  exclude:
+    - '.*'
 headers:
   entry-points:
     - 'lib/src/membrane_types.h'
     - 'lib/src/*/*.h'
-{}
+{}{}
 "#,
+      if let Some(asset_id) = self.dart_config.native_asset_id {
+        format!("ffi-native:\n  asset-id: '{}'\n", asset_id)
+      } else {
+        "".to_string()
+      },
       if !self.llvm_paths.is_empty() {
         "llvm-path:".to_string()
           + &self
@@ -977,7 +1010,10 @@ export './src/membrane_exceptions.dart';";
   }
 
   fn create_loader(&mut self) -> &mut Self {
-    let ffi_loader = loaders::create_ffi_loader(&self.library, &self.dart_config);
+    let ffi_loader = match self.dart_config.native_asset_id {
+      Some(asset_id) => loaders::create_native_loader(asset_id, &self.dart_config),
+      None => loaders::create_ffi_loader(&self.library, &self.dart_config),
+    };
     let path = self.destination.join("lib/src/membrane_loader_ffi.dart");
     std::fs::write(path, ffi_loader).unwrap();
 
@@ -1070,10 +1106,9 @@ import './membrane_exceptions.dart';
 import './membrane_loader.dart' as loader;
 import './bincode/bincode.dart';
 import './ffi_bindings.dart' show MembraneMsgKind, MembraneResponse, MembraneResponseKind;
-import './{ns}/{ns}.dart';
+{bindings_import}import './{ns}/{ns}.dart';
 {export}
-final _bindings = loader.bindings;
-final _loggingDisabled = bool.fromEnvironment('MEMBRANE_DISABLE_LOGS');
+{bindings_decl}final _loggingDisabled = bool.fromEnvironment('MEMBRANE_DISABLE_LOGS');
 
 @immutable
 class {class_name}ApiError implements Exception {{
@@ -1095,6 +1130,16 @@ class {class_name}Api {{
 "#,
       ns = &namespace,
       class_name = &namespace.to_upper_camel_case(),
+      bindings_import = if self.dart_config.native_asset_id.is_some() {
+        "import './ffi_bindings.dart' as _bindings;\n"
+      } else {
+        ""
+      },
+      bindings_decl = if self.dart_config.native_asset_id.is_some() {
+        ""
+      } else {
+        "final _bindings = loader.bindings;\n"
+      },
       logger_path = self.dart_config.logger.import_path,
       logger = self
         .dart_config

@@ -11,6 +11,15 @@ fn main() {
     membrane::Membrane::new_from_cdylib(&cdylib_path)
   };
 
+  // `MEMBRANE_NATIVE_ASSETS=1 cargo run` generates `@Native` bindings that are resolved through
+  // the code asset which `hook/build.dart` registers, instead of `DynamicLibrary.open`.
+  let native_assets = std::env::var("MEMBRANE_NATIVE_ASSETS").is_ok();
+  if native_assets {
+    let mut dart_config = membrane::DartConfig::default();
+    dart_config.native_assets(NATIVE_ASSET_ID);
+    project.dart_config(dart_config);
+  }
+
   project
     .timeout(200)
     .package_destination_dir("../dart_example")
@@ -23,7 +32,42 @@ fn main() {
 
   let _ = std::fs::create_dir_all("../dart_example/bin");
   let _ = std::fs::write("../dart_example/bin/dart_example.dart", RUNNABLE_EXAMPLE);
+
+  if native_assets {
+    let _ = std::fs::create_dir_all("../dart_example/hook");
+    let _ = std::fs::write("../dart_example/hook/build.dart", BUILD_HOOK);
+  } else {
+    // a leftover hook would fail to resolve its imports without the native assets dependencies
+    let _ = std::fs::remove_dir_all("../dart_example/hook");
+  }
 }
+
+static NATIVE_ASSET_ID: &str = "package:dart_example/src/ffi_bindings.dart";
+
+// Registers the cdylib built by cargo as the code asset that the `@Native` bindings resolve to.
+// Set `MEMBRANE_EXAMPLE_LIB` to use a library at a different path.
+static BUILD_HOOK: &str = r#"import 'dart:io';
+
+import 'package:code_assets/code_assets.dart';
+import 'package:hooks/hooks.dart';
+
+void main(List<String> args) async {
+  await build(args, (input, output) async {
+    if (!input.config.buildCodeAssets) return;
+
+    final lib = Uri.file(Platform.environment['MEMBRANE_EXAMPLE_LIB'] ??
+        input.packageRoot.resolve('../example/target/debug/libexample.so').toFilePath());
+
+    output.assets.code.add(CodeAsset(
+      package: input.packageName,
+      name: 'src/ffi_bindings.dart',
+      linkMode: DynamicLoadingBundled(),
+      file: lib,
+    ));
+    output.dependencies.add(lib);
+  });
+}
+"#;
 
 static RUNNABLE_EXAMPLE: &str = r#"
 import 'package:dart_example/accounts.dart';
