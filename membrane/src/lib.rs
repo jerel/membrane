@@ -164,9 +164,12 @@ impl DartConfig {
   }
 
   /// Generate bindings that use Dart's `@Native` annotation (native assets) instead of opening the
-  /// library with `DynamicLibrary.open`. The `asset_id` has the form `package:<pkg>/<name>` and must match the
-  /// id of the code asset that a build hook (`hook/build.dart`) in the generated package registers for the
-  /// Rust cdylib. When this is not set the generated code opens the library by name as before.
+  /// library with `DynamicLibrary.open`. The `asset_id` has the form `package:<pkg>/<name>` where `<pkg>`
+  /// must be the name of the generated package.
+  ///
+  /// Membrane writes a `hook/build.dart` to the generated package which registers the library given to
+  /// `using_lib` as that asset. The library is not bundled, Dart loads it by name with the system loader
+  /// (as the default loader does) so it is found through `LD_LIBRARY_PATH` on Linux.
   pub fn native_assets(&mut self, asset_id: &'static str) {
     self.native_asset_id = Some(asset_id);
   }
@@ -763,6 +766,7 @@ uint8_t membrane_free_membrane_string(char *ptr);
 
     if self.generated {
       self.create_loader();
+      self.create_hook();
       self.create_exceptions();
       self.format_package();
     }
@@ -1028,6 +1032,40 @@ export './membrane_loader_ffi.dart' if (dart.library.html) './membrane_loader_we
 
     let path = self.destination.join("lib/src/membrane_loader.dart");
     std::fs::write(path, barrel_loader).unwrap();
+
+    self
+  }
+
+  // Writes `hook/build.dart` when native assets are enabled. The asset id given to
+  // `DartConfig::native_assets` is `package:<package>/<name>` and Dart requires `<package>` to be
+  // the package which contains the hook.
+  fn create_hook(&mut self) -> &mut Self {
+    let Some(asset_id) = self.dart_config.native_asset_id else {
+      return self;
+    };
+
+    let Some((package, name)) = asset_id
+      .strip_prefix("package:")
+      .and_then(|id| id.split_once('/'))
+      .filter(|(package, name)| !package.is_empty() && !name.is_empty())
+    else {
+      self.errors.push(format!(
+        "the native asset id `{asset_id}` must have the form `package:<package>/<name>`"
+      ));
+      return self;
+    };
+
+    if package != self.package_name {
+      self.errors.push(format!(
+        "the native asset id `{asset_id}` must use the name of the generated package (`{}`) as its package",
+        self.package_name
+      ));
+      return self;
+    }
+
+    let path = self.destination.join("hook/build.dart");
+    std::fs::create_dir_all(self.destination.join("hook")).unwrap();
+    std::fs::write(path, loaders::create_native_hook(name, &self.library)).unwrap();
 
     self
   }

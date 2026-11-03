@@ -168,6 +168,8 @@ dart_config.native_assets("package:my_pkg/src/ffi_bindings.dart");
 project.dart_config(dart_config);
 ```
 
-The generated package then depends on `hooks` and `code_assets`. You must add a `hook/build.dart` to the generated package (the `hook` directory is not deleted when the package is regenerated) that registers your Rust library as a `CodeAsset` with a matching `package` and `name`. Membrane does not generate the hook because how the library is built is up to your project. The example generator writes one: run `MEMBRANE_NATIVE_ASSETS=1 cargo run` in `example/` and see `dart_example/hook/build.dart`.
+Membrane writes a `hook/build.dart` to the generated package. The hook registers the library given to `using_lib` as that asset, and `<pkg>` in the asset id must be the name of the generated package. The library is not bundled: Dart loads it by name with the system loader, the same way the default loader does, so on Linux it is found through `LD_LIBRARY_PATH` as before.
+
+The generated package depends on `hooks` and `code_assets`. If your project restores its own `pubspec.yaml` after code generation then add those two dependencies to it. Run `MEMBRANE_NATIVE_ASSETS=1 cargo run` in `example/` to try it.
 
 Native mode needs a Dart SDK that supports build hooks (3.10 or later). The generated bindings use ffigen 20.
