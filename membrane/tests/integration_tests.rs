@@ -289,12 +289,19 @@ import '../locations/locations.dart' show GDPR, Location;
       &hook,
       "OS.linux || OS.android => DynamicLoadingSystem(Uri.file('libexample.so')),",
     );
-    assert_contains_part(&hook, "OS.macOS => DynamicLoadingSystem(Uri.file('libexample.dylib')),");
+    assert_contains_part(
+      &hook,
+      "OS.macOS => DynamicLoadingSystem(Uri.file('libexample.dylib')),",
+    );
     assert_contains_part(&hook, "name: 'src/ffi_bindings.dart',");
     assert_contains_part(&hook, "package: input.packageName,");
 
     build_lib(&path.to_path_buf(), &mut vec![]);
-    run_dart(&path.to_path_buf(), vec!["pub", "add", "--dev", "test"], false);
+    run_dart(
+      &path.to_path_buf(),
+      vec!["pub", "add", "--dev", "test"],
+      false,
+    );
     run_dart(
       &path.to_path_buf(),
       vec!["test", "test/main_test.dart"],

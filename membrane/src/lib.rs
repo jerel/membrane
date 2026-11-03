@@ -854,7 +854,10 @@ uint8_t membrane_free_membrane_string(char *ptr);
           // the build hook that registers the native asset imports these
           vec![
             format!("  hooks: {}", self.dart_config.versions["hooks"]),
-            format!("  code_assets: {}", self.dart_config.versions["code_assets"]),
+            format!(
+              "  code_assets: {}",
+              self.dart_config.versions["code_assets"]
+            ),
           ]
         } else {
           vec![]
