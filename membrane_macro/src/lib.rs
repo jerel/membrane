@@ -42,7 +42,7 @@ impl Parse for ReprDart {
         Ok(syn::Expr::Lit(syn::ExprLit {
           lit: syn::Lit::Str(comment),
           ..
-        })) => Some(Ok(format!("/// {}\n", &comment.value()))),
+        })) => Some(Ok(format!("/// {}\n", comment.value()))),
         _ => None,
       })
       .collect::<Result<Vec<String>>>()?

@@ -22,7 +22,7 @@ impl std::convert::TryFrom<&Vec<Input>> for DartParams {
             .collect::<Vec<&str>>(),
           &input.ty
         )?,
-        variable = &input.variable.to_lower_camel_case(),
+        variable = input.variable.to_lower_camel_case(),
       ))
     }
 
@@ -39,7 +39,7 @@ impl std::convert::TryFrom<&Vec<Input>> for DartTransforms {
     for input in inputs {
       stream.push(format!(
         "final c{variable} = {cast}",
-        variable = &input.variable.to_upper_camel_case(),
+        variable = input.variable.to_upper_camel_case(),
         cast = cast_dart_type_to_c(
           &flatten_types(&input.ty, vec![])?
             .iter()
@@ -62,7 +62,7 @@ impl From<&Vec<Input>> for DartArgs {
     for input in inputs {
       stream.push(format!(
         "c{variable}",
-        variable = &input.variable.to_upper_camel_case()
+        variable = input.variable.to_upper_camel_case()
       ))
     }
 
