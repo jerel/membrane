@@ -271,6 +271,9 @@ import '../locations/locations.dart' show GDPR, Location;
       "assetId: 'package:dart_example/src/ffi_bindings.dart',",
     );
     assert_contains_part(&loader, "void ensureLoaded() {");
+    // a bundle built for the wrong platform logs the command that fixes it
+    assert_contains_part(&loader, "'No asset with id'");
+    assert_contains_part(&loader, "flutter build bundle --target-platform $target");
 
     // the call sites are the same as in the default mode but the library is imported as `_bindings`
     let api = read_to_string(path.join("lib/src").join("accounts_ffi.dart")).unwrap();

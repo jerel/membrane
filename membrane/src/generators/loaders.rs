@@ -111,7 +111,23 @@ void ensureLoaded() {{
   }}
 
   {logger}.{fine_logger}('Initializing Dart_PostCObject');
-  _storeDartPostCobject(NativeApi.postCObject);
+  try {{
+    _storeDartPostCobject(NativeApi.postCObject);
+  }} on ArgumentError catch (e, stackTrace) {{
+    // `flutter build bundle` defaults to `--target-platform android-arm` which writes the native
+    // assets manifest under the `android_arm` key. The Dart VM looks the asset up under its own
+    // platform so the asset is not found unless the bundle was built for the platform it runs on.
+    if (!e.toString().contains('No asset with id')) {{
+      rethrow;
+    }}
+    final target = Abi.current().toString().replaceAll('_', '-');
+    final hint =
+        "Native asset '{asset_id}' was not found. The app was probably built "
+        "without the target platform it is running on. Rebuild the bundle with: "
+        "flutter build bundle --target-platform $target";
+    {logger}.{info_logger}(hint);
+    Error.throwWithStackTrace(StateError(hint), stackTrace);
+  }}
 
   final ptr = ffi_bindings.membrane_metadata_version();
   final version = ptr.cast<Utf8>().toDartString();
