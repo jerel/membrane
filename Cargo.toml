@@ -18,12 +18,12 @@ license = "Apache-2.0"
 readme = "./README.md"
 repository = "https://github.com/jerel/membrane"
 rust-version = "1.84"
-version = "1.0.1"
+version = "1.1.0"
 
 [workspace.dependencies]
 example = { path = "./example", features = ["c-example"] }
-membrane_types = { version = "0.5", path = "./membrane_types" }
-membrane_macro = { version = "0.9", path = "./membrane_macro" }
+membrane_types = { version = "0.5.2", path = "./membrane_types" }
+membrane_macro = { version = "0.9.1", path = "./membrane_macro" }
 serde-generate = { version = "0.33", features = ["dart"] }
 serde-reflection = { version = "0.5" }
 
