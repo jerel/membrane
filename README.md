@@ -157,6 +157,12 @@ void main(List<String> arguments) async {
 
 If you get an error on Linux about not being able to load `libexample.so` then add the pub package's path to `LD_LIBRARY_PATH`.
 
+### Embedded library version
+
+Each cdylib reports a version string made from its Cargo version and the output of `git describe --always` (for example `0.1.0-2a1b3c4`). The string is shown in the log when Membrane generates code from the library. To produce it the crate that contains your Membrane functions depends on `.git/logs/HEAD`, so cargo recompiles that crate (and links it again) whenever HEAD moves, for example after a commit or checkout.
+
+Set `MEMBRANE_CDYLIB_VERSION` to use your own string instead. Membrane then does not run git and the crate does not depend on any `.git` file, so the build graph is the same for every commit. This is useful in CI where a build cache should be reused between commits. Cargo rebuilds the crate if the value of the variable changes, so use a constant value (for example `MEMBRANE_CDYLIB_VERSION=ci`) if you want the cache to stay valid.
+
 ### Native assets (`@Native`)
 
 By default the generated Dart code opens the Rust library by name with `DynamicLibrary.open`. You can instead generate `@Native` bindings that Dart resolves through the native assets system. Set an asset id in the `DartConfig`:

@@ -60,7 +60,7 @@ pub(crate) fn maybe_inject_metadata(mut token_stream: TokenStream) -> TokenStrea
                 version.into_raw()
               } else {
               const VERSION: Option<&str> = option_env!("CARGO_PKG_VERSION");
-              const GIT_VERSION: &str = ::membrane::git_version!(args = ["--always"], fallback = "unknown");
+              const GIT_VERSION: &str = ::membrane::git_describe!();
               let cargo_version = VERSION.unwrap_or_else(|| "unknown");
               let version = ::std::ffi::CString::new(String::new() + cargo_version + "-" + GIT_VERSION).expect("Invalid version string received");
               version.into_raw()

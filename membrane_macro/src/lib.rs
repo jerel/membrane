@@ -561,3 +561,112 @@ pub fn export_metadata(token_stream: TokenStream) -> TokenStream {
     utils::maybe_inject_metadata(token_stream)
   }
 }
+
+/// Expands to the output of `git describe --always` for the crate that is being compiled, or `"unknown"` if
+/// git is unavailable. If the version is overridden it expands to `""` which is never used.
+///
+/// This replaces `git_version!` for the version that is embedded in a cdylib. `git_version!` also makes
+/// the compiled crate depend on `.git/index`. That file is rewritten by many read-only git commands (for
+/// example the `git status` that an editor runs in the background) so cargo would recompile the crate,
+/// and anything that links it, when nothing has changed. This macro only depends on `.git/logs/HEAD`
+/// which changes when HEAD moves, and that is the only time the output of `git describe --always` can
+/// change.
+///
+/// When `MEMBRANE_CDYLIB_VERSION` is set the embedded version is replaced by that value so git is not run
+/// at all and the crate does not depend on any `.git` file. That keeps the build graph identical between
+/// commits (for example in CI builds that rely on a build cache). The `option_env!` in the code that
+/// calls this macro makes cargo rebuild the crate if the variable changes.
+#[proc_macro]
+pub fn git_describe(_item: TokenStream) -> TokenStream {
+  let version_overridden = std::env::var_os("MEMBRANE_CDYLIB_VERSION").is_some();
+
+  let run_git = |args: &[&str]| -> Option<String> {
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
+    let out = std::process::Command::new("git")
+      .args(args)
+      .current_dir(dir)
+      .output()
+      .ok()?;
+    if !out.status.success() {
+      return None;
+    }
+    Some(String::from_utf8(out.stdout).ok()?.trim().to_owned())
+  };
+
+  git_describe_tokens(version_overridden, run_git).into()
+}
+
+fn git_describe_tokens(
+  version_overridden: bool,
+  run_git: impl Fn(&[&str]) -> Option<String>,
+) -> TokenStream2 {
+  if version_overridden {
+    return quote!("");
+  }
+
+  let Some(describe) = run_git(&["describe", "--always"]) else {
+    return quote!("unknown");
+  };
+
+  let head_log = run_git(&["rev-parse", "--absolute-git-dir"])
+    .map(|git_dir| std::path::PathBuf::from(git_dir).join("logs").join("HEAD"))
+    .filter(|path| path.exists())
+    .and_then(|path| path.to_str().map(str::to_owned));
+  let track = head_log.iter();
+
+  quote!({
+    #(include_bytes!(#track);)*
+    #describe
+  })
+}
+
+#[cfg(test)]
+mod git_describe_tests {
+  use super::git_describe_tokens;
+  use std::cell::Cell;
+
+  #[test]
+  fn overridden_version_does_not_run_git_or_track_git_files() {
+    let ran_git = Cell::new(false);
+    let tokens = git_describe_tokens(true, |_| {
+      ran_git.set(true);
+      None
+    })
+    .to_string();
+
+    assert!(!ran_git.get());
+    assert_eq!(tokens, "\"\"");
+  }
+
+  #[test]
+  fn tracks_only_the_head_log_and_never_the_index() {
+    let git_dir =
+      std::env::temp_dir().join(format!("membrane_git_describe_{}", std::process::id()));
+    std::fs::create_dir_all(git_dir.join("logs")).unwrap();
+    std::fs::write(git_dir.join("logs").join("HEAD"), "").unwrap();
+    std::fs::write(git_dir.join("index"), "").unwrap();
+
+    let git_dir_str = git_dir.to_str().unwrap().to_owned();
+    let tokens = git_describe_tokens(false, |args| match args[0] {
+      "describe" => Some("abc1234".to_owned()),
+      "rev-parse" => Some(git_dir_str.clone()),
+      _ => None,
+    })
+    .to_string();
+
+    std::fs::remove_dir_all(&git_dir).unwrap();
+
+    assert!(tokens.contains("abc1234"));
+    assert!(tokens.contains("include_bytes"));
+    assert!(tokens.contains("HEAD"));
+    assert!(!tokens.contains("index"));
+  }
+
+  #[test]
+  fn missing_git_gives_unknown() {
+    assert_eq!(
+      git_describe_tokens(false, |_| None).to_string(),
+      "\"unknown\""
+    );
+  }
+}
