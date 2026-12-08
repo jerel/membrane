@@ -262,7 +262,7 @@ impl Callable for Ffi {
 
   fn body(&mut self, config: &Membrane) -> &mut Self {
     self.output += format!(
-      r#" {{{disable_logging}
+      r#" {{{disable_logging}{ensure_loaded}
     final List<Pointer> _toFree = [];{fn_transforms}{receive_port}
 
     MembraneResponse _taskResult;
@@ -286,6 +286,11 @@ impl Callable for Ffi {
 "#,
       disable_logging = if self.fun.disable_logging {
         "final _loggingDisabled = true;"
+      } else {
+        ""
+      },
+      ensure_loaded = if config.dart_config.native_asset_id.is_some() {
+        "\n    loader.ensureLoaded();"
       } else {
         ""
       },

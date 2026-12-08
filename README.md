@@ -156,3 +156,26 @@ void main(List<String> arguments) async {
 ```
 
 If you get an error on Linux about not being able to load `libexample.so` then add the pub package's path to `LD_LIBRARY_PATH`.
+
+### Embedded library version
+
+Each cdylib reports a version string made from its Cargo version and the output of `git describe --always` (for example `0.1.0-2a1b3c4`). The string is shown in the log when Membrane generates code from the library. To produce it the crate that contains your Membrane functions depends on `.git/logs/HEAD`, so cargo recompiles that crate (and links it again) whenever HEAD moves, for example after a commit or checkout.
+
+Set `MEMBRANE_CDYLIB_VERSION` to use your own string instead. Membrane then does not run git and the crate does not depend on any `.git` file, so the build graph is the same for every commit. This is useful in CI where a build cache should be reused between commits. Cargo rebuilds the crate if the value of the variable changes, so use a constant value (for example `MEMBRANE_CDYLIB_VERSION=ci`) if you want the cache to stay valid.
+
+### Native assets (`@Native`)
+
+By default the generated Dart code opens the Rust library by name with `DynamicLibrary.open`. You can instead generate `@Native` bindings that Dart resolves through the native assets system. Set an asset id in the `DartConfig`:
+
+``` rust
+let mut dart_config = membrane::DartConfig::default();
+dart_config.native_assets("package:my_pkg/src/ffi_bindings.dart");
+
+project.dart_config(dart_config);
+```
+
+Membrane writes a `hook/build.dart` to the generated package. The hook registers the library given to `using_lib` as that asset, and `<pkg>` in the asset id must be the name of the generated package. The library is not bundled: Dart loads it by name with the system loader, the same way the default loader does, so on Linux it is found through `LD_LIBRARY_PATH` as before.
+
+The generated package depends on `hooks` and `code_assets`. If your project restores its own `pubspec.yaml` after code generation then add those two dependencies to it. Run `MEMBRANE_NATIVE_ASSETS=1 cargo run` in `example/` to try it.
+
+Native mode needs a Dart SDK that supports build hooks (3.10 or later). The generated bindings use ffigen 20.

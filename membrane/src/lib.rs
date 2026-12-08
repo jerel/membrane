@@ -72,7 +72,7 @@ pub use git_version::git_version;
 #[doc(hidden)]
 pub use inventory;
 #[doc(hidden)]
-pub use membrane_macro::{async_dart, dart_enum, export_metadata, sync_dart};
+pub use membrane_macro::{async_dart, dart_enum, export_metadata, git_describe, sync_dart};
 #[doc(hidden)]
 pub use serde_reflection;
 
@@ -110,19 +110,23 @@ pub struct DartConfig {
   versions: HashMap<&'static str, &'static str>,
   logger: DartLoggerConfig,
   v1_import_style: Vec<&'static str>,
+  native_asset_id: Option<&'static str>,
 }
 
 impl Default for DartConfig {
   fn default() -> Self {
     Self {
       versions: HashMap::from([
-        ("sdk", ">=3.0.0 <4.0.0"),
+        ("sdk", ">=3.8.0 <4.0.0"),
         ("ffi", "^2.1.0"),
-        ("ffigen", "^9.0.0"),
+        ("ffigen", "^20.1.1"),
         ("logger", "^1.1.0"),
+        ("hooks", "^2.2.0"),
+        ("code_assets", "^2.1.0"),
       ]),
       logger: DartLoggerConfig::default(),
       v1_import_style: vec![],
+      native_asset_id: None,
     }
   }
 }
@@ -130,12 +134,12 @@ impl Default for DartConfig {
 impl DartConfig {
   /// Override the default version strings that are set in the generated pub package.
   ///
-  /// Valid options: sdk, ffi, ffigen, logger.
+  /// Valid options: sdk, ffi, ffigen, logger, hooks, code_assets.
   pub fn set_version(&mut self, name: &'static str, version: &'static str) {
     self
       .versions
       .insert(name, version)
-      .expect("An unknown version cannot be set. Valid options: sdk, ffi, ffigen, logger.");
+      .expect("An unknown version cannot be set. Valid options: sdk, ffi, ffigen, logger, hooks, code_assets.");
   }
 
   /// This config allows the logger code that is injected into generated code to be customized. Using this
@@ -157,6 +161,17 @@ impl DartConfig {
   /// scope won't be polluted with needlessly exported type names.
   pub fn v1_import_style(&mut self, namespaces: Vec<&'static str>) {
     self.v1_import_style = namespaces;
+  }
+
+  /// Generate bindings that use Dart's `@Native` annotation (native assets) instead of opening the
+  /// library with `DynamicLibrary.open`. The `asset_id` has the form `package:<pkg>/<name>` where `<pkg>`
+  /// must be the name of the generated package.
+  ///
+  /// Membrane writes a `hook/build.dart` to the generated package which registers the library given to
+  /// `using_lib` as that asset. The library is not bundled, Dart loads it by name with the system loader
+  /// (as the default loader does) so it is found through `LD_LIBRARY_PATH` on Linux.
+  pub fn native_assets(&mut self, asset_id: &'static str) {
+    self.native_asset_id = Some(asset_id);
   }
 }
 
@@ -751,6 +766,7 @@ uint8_t membrane_free_membrane_string(char *ptr);
 
     if self.generated {
       self.create_loader();
+      self.create_hook();
       self.create_exceptions();
       self.format_package();
     }
@@ -799,7 +815,7 @@ uint8_t membrane_free_membrane_string(char *ptr);
   /// Returns all codegen errors and empties the error queue. This will prevent Membrane from
   /// automatically exiting `1` and allow you to implement your own CLI exit handling if needed.
   pub fn drain_errors(&mut self) -> Vec<String> {
-    self.errors.drain(..).collect()
+    std::mem::take(&mut self.errors)
   }
 
   ///
@@ -834,6 +850,18 @@ uint8_t membrane_free_membrane_string(char *ptr);
             ln.to_owned()
           }
         })
+        .chain(if self.dart_config.native_asset_id.is_some() {
+          // the build hook that registers the native asset imports these
+          vec![
+            format!("  hooks: {}", self.dart_config.versions["hooks"]),
+            format!(
+              "  code_assets: {}",
+              self.dart_config.versions["code_assets"]
+            ),
+          ]
+        } else {
+          vec![]
+        })
         .chain(vec![
           format!("  ffi: {}", self.dart_config.versions["ffi"]),
           format!(
@@ -863,6 +891,10 @@ enums:
   include:
     - MembraneMsgKind
     - MembraneResponseKind
+  as-int:
+    include:
+      - MembraneMsgKind
+      - MembraneResponseKind
   member-rename:
     'Membrane(.*)':
       'Data': 'data'
@@ -881,12 +913,20 @@ unions:
 unnamed-enums:
   include:
     - __none__
+typedefs:
+  exclude:
+    - '.*'
 headers:
   entry-points:
     - 'lib/src/membrane_types.h'
     - 'lib/src/*/*.h'
-{}
+{}{}
 "#,
+      if let Some(asset_id) = self.dart_config.native_asset_id {
+        format!("ffi-native:\n  asset-id: '{}'\n", asset_id)
+      } else {
+        "".to_string()
+      },
       if !self.llvm_paths.is_empty() {
         "llvm-path:".to_string()
           + &self
@@ -977,7 +1017,10 @@ export './src/membrane_exceptions.dart';";
   }
 
   fn create_loader(&mut self) -> &mut Self {
-    let ffi_loader = loaders::create_ffi_loader(&self.library, &self.dart_config);
+    let ffi_loader = match self.dart_config.native_asset_id {
+      Some(asset_id) => loaders::create_native_loader(asset_id, &self.dart_config),
+      None => loaders::create_ffi_loader(&self.library, &self.dart_config),
+    };
     let path = self.destination.join("lib/src/membrane_loader_ffi.dart");
     std::fs::write(path, ffi_loader).unwrap();
 
@@ -992,6 +1035,40 @@ export './membrane_loader_ffi.dart' if (dart.library.html) './membrane_loader_we
 
     let path = self.destination.join("lib/src/membrane_loader.dart");
     std::fs::write(path, barrel_loader).unwrap();
+
+    self
+  }
+
+  // Writes `hook/build.dart` when native assets are enabled. The asset id given to
+  // `DartConfig::native_assets` is `package:<package>/<name>` and Dart requires `<package>` to be
+  // the package which contains the hook.
+  fn create_hook(&mut self) -> &mut Self {
+    let Some(asset_id) = self.dart_config.native_asset_id else {
+      return self;
+    };
+
+    let Some((package, name)) = asset_id
+      .strip_prefix("package:")
+      .and_then(|id| id.split_once('/'))
+      .filter(|(package, name)| !package.is_empty() && !name.is_empty())
+    else {
+      self.errors.push(format!(
+        "the native asset id `{asset_id}` must have the form `package:<package>/<name>`"
+      ));
+      return self;
+    };
+
+    if package != self.package_name {
+      self.errors.push(format!(
+        "the native asset id `{asset_id}` must use the name of the generated package (`{}`) as its package",
+        self.package_name
+      ));
+      return self;
+    }
+
+    let path = self.destination.join("hook/build.dart");
+    std::fs::create_dir_all(self.destination.join("hook")).unwrap();
+    std::fs::write(path, loaders::create_native_hook(name, &self.library)).unwrap();
 
     self
   }
@@ -1012,7 +1089,7 @@ export './src/{ns}_ffi.dart' if (dart.library.html) './src/{ns}_web.dart';
 
 export './src/{ns}/{ns}.dart' hide TraitHelpers;
 "#,
-        ns = &namespace,
+        ns = namespace,
       )
     } else {
       format!(
@@ -1021,7 +1098,7 @@ export './src/{ns}/{ns}.dart' hide TraitHelpers;
 // Generated by `membrane`
 export './src/{ns}_ffi.dart' if (dart.library.html) './src/{ns}_web.dart';
 "#,
-        ns = &namespace,
+        ns = namespace,
       )
     };
 
@@ -1041,7 +1118,7 @@ export './src/{ns}_ffi.dart' if (dart.library.html) './src/{ns}_web.dart';
     if !self.namespaced_fn_registry.contains_key(namespace) {
       let head = format!(
         "export './{ns}/{ns}.dart' hide TraitHelpers;",
-        ns = &namespace
+        ns = namespace
       );
       let mut buffer = std::fs::File::create(path).expect("class could not be written at path");
       buffer.write_all(head.as_bytes()).unwrap();
@@ -1070,10 +1147,9 @@ import './membrane_exceptions.dart';
 import './membrane_loader.dart' as loader;
 import './bincode/bincode.dart';
 import './ffi_bindings.dart' show MembraneMsgKind, MembraneResponse, MembraneResponseKind;
-import './{ns}/{ns}.dart';
+{bindings_import}import './{ns}/{ns}.dart';
 {export}
-final _bindings = loader.bindings;
-final _loggingDisabled = bool.fromEnvironment('MEMBRANE_DISABLE_LOGS');
+{bindings_decl}final _loggingDisabled = bool.fromEnvironment('MEMBRANE_DISABLE_LOGS');
 
 @immutable
 class {class_name}ApiError implements Exception {{
@@ -1093,21 +1169,31 @@ class {class_name}Api {{
   static final _log = {logger};
   const {class_name}Api();
 "#,
-      ns = &namespace,
-      class_name = &namespace.to_upper_camel_case(),
+      ns = namespace,
+      class_name = namespace.to_upper_camel_case(),
+      bindings_import = if self.dart_config.native_asset_id.is_some() {
+        "import './ffi_bindings.dart' as _bindings;\n"
+      } else {
+        ""
+      },
+      bindings_decl = if self.dart_config.native_asset_id.is_some() {
+        ""
+      } else {
+        "final _bindings = loader.bindings;\n"
+      },
       logger_path = self.dart_config.logger.import_path,
       logger = self
         .dart_config
         .logger
         .instance
-        .replace("')", &format!(".{}')", &namespace))
-        .replace("\")", &format!(".{}\")", &namespace)),
+        .replace("')", &format!(".{}')", namespace))
+        .replace("\")", &format!(".{}\")", namespace)),
       export = if utils::new_style_export(namespace, &self.dart_config) {
         "".to_string()
       } else {
         format!(
           "\nexport './{ns}/{ns}.dart' hide TraitHelpers;\n",
-          ns = &namespace
+          ns = namespace
         )
       }
     );
@@ -1140,7 +1226,7 @@ class {class_name}Api {{
       } else {
         format!(
           "export './{ns}/{ns}.dart' hide TraitHelpers;",
-          ns = &namespace
+          ns = namespace
         )
       };
       let mut buffer = std::fs::File::create(path).expect("class could not be written at path");
@@ -1180,8 +1266,8 @@ class {class_name}ApiError implements Exception {{
 class {class_name}Api {{
   const {class_name}Api();
 "#,
-      ns = &namespace,
-      class_name = &namespace.to_upper_camel_case(),
+      ns = namespace,
+      class_name = namespace.to_upper_camel_case(),
       export = if utils::new_style_export(namespace, &self.dart_config) {
         "".to_string()
       } else {
