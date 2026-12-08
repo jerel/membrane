@@ -10,8 +10,8 @@ void init(MembraneHandle *handle)
     pthread_t thread_id = 0;
 
     printf("\n[call_async_c] [C] Spawning detached thread\n");
-    pthread_detach(thread_id);
     pthread_create(&thread_id, NULL, supervisor, (void *)handle);
+    pthread_detach(thread_id);
     printf("\n[call_async_c] [C] Done spawning detached thread\n");
 }
 

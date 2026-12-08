@@ -11,6 +11,15 @@ fn main() {
     membrane::Membrane::new_from_cdylib(&cdylib_path)
   };
 
+  // `MEMBRANE_NATIVE_ASSETS=1 cargo run` generates `@Native` bindings, and the `hook/build.dart` that
+  // registers the library as a code asset, instead of using `DynamicLibrary.open`.
+  let native_assets = std::env::var("MEMBRANE_NATIVE_ASSETS").is_ok();
+  if native_assets {
+    let mut dart_config = membrane::DartConfig::default();
+    dart_config.native_assets(NATIVE_ASSET_ID);
+    project.dart_config(dart_config);
+  }
+
   project
     .timeout(200)
     .package_destination_dir("../dart_example")
@@ -23,7 +32,14 @@ fn main() {
 
   let _ = std::fs::create_dir_all("../dart_example/bin");
   let _ = std::fs::write("../dart_example/bin/dart_example.dart", RUNNABLE_EXAMPLE);
+
+  if !native_assets {
+    // a leftover hook would fail to resolve its imports without the native assets dependencies
+    let _ = std::fs::remove_dir_all("../dart_example/hook");
+  }
 }
+
+static NATIVE_ASSET_ID: &str = "package:dart_example/src/ffi_bindings.dart";
 
 static RUNNABLE_EXAMPLE: &str = r#"
 import 'package:dart_example/accounts.dart';

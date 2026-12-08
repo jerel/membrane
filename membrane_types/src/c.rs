@@ -18,7 +18,7 @@ impl std::convert::TryFrom<&Vec<Input>> for CHeaderTypes {
             .collect::<Vec<&str>>(),
           &input.ty
         )?,
-        variable = &input.variable,
+        variable = header_name(&input.variable),
       ))
     }
 
@@ -29,6 +29,23 @@ impl std::convert::TryFrom<&Vec<Input>> for CHeaderTypes {
 impl From<CHeaderTypes> for Vec<String> {
   fn from(types: CHeaderTypes) -> Self {
     types.0
+  }
+}
+
+// Rust allows identifiers such as `auto` that are keywords in C and make the header unparsable.
+// The parameter name in a header has no effect on the ABI so we can safely rename it.
+const C_KEYWORDS: &[&str] = &[
+  "auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+  "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict",
+  "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
+  "unsigned", "void", "volatile", "while",
+];
+
+fn header_name(name: &str) -> String {
+  if C_KEYWORDS.contains(&name) {
+    format!("{name}_")
+  } else {
+    name.to_string()
   }
 }
 
@@ -55,4 +72,18 @@ fn c_type(ty: &[&str], type_: &syn::Type) -> syn::Result<String> {
   .to_string();
 
   Ok(type_)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::header_name;
+
+  #[test]
+  fn c_keywords_are_renamed_in_headers() {
+    assert_eq!(header_name("auto"), "auto_");
+    assert_eq!(header_name("char"), "char_");
+    assert_eq!(header_name("bool"), "bool_");
+    assert_eq!(header_name("target"), "target");
+    assert_eq!(header_name("auto_mode"), "auto_mode");
+  }
 }
